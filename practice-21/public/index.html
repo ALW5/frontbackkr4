@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Практика 21 — Redis кэширование</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1a1d2e;
+      border-bottom: 1px solid #2d3148;
+      padding: 16px 32px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 20px; font-weight: 600; }
+    header span { font-size: 13px; color: #64748b; }
+
+    .layout { display: grid; grid-template-columns: 320px 1fr; height: calc(100vh - 57px); }
+
+    /* ---- LEFT PANEL ---- */
+    .panel {
+      background: #1a1d2e;
+      border-right: 1px solid #2d3148;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .section { padding: 16px; border-bottom: 1px solid #2d3148; }
+    .section h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #64748b; margin-bottom: 12px; }
+
+    input, select {
+      width: 100%;
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: #e2e8f0;
+      font-size: 13px;
+      margin-bottom: 8px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: #6366f1; }
+
+    button {
+      width: 100%;
+      padding: 9px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity .15s;
+    }
+    button:hover { opacity: .85; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+
+    .btn-primary  { background: #6366f1; color: #fff; }
+    .btn-success  { background: #22c55e; color: #fff; }
+    .btn-warning  { background: #f59e0b; color: #000; }
+    .btn-danger   { background: #ef4444; color: #fff; }
+    .btn-ghost    { background: #2d3148; color: #e2e8f0; }
+    .btn-sm { margin-top: 6px; }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+    .status.ok  { background: #14532d44; border: 1px solid #22c55e44; color: #86efac; }
+    .status.err { background: #7f1d1d44; border: 1px solid #ef444444; color: #fca5a5; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .dot.green { background: #22c55e; animation: pulse 2s infinite; }
+    .dot.red   { background: #ef4444; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    /* ---- RIGHT PANEL ---- */
+    .main { display: flex; flex-direction: column; overflow: hidden; }
+
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid #2d3148;
+      background: #1a1d2e;
+    }
+    .tab {
+      padding: 12px 20px;
+      font-size: 13px;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      color: #64748b;
+      transition: all .15s;
+    }
+    .tab.active { color: #6366f1; border-bottom-color: #6366f1; }
+    .tab:hover:not(.active) { color: #e2e8f0; }
+
+    .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; }
+    .tab-content.active { display: flex; }
+
+    /* products tab */
+    .products-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+      padding: 20px;
+      overflow-y: auto;
+    }
+    .product-card {
+      background: #1a1d2e;
+      border: 1px solid #2d3148;
+      border-radius: 10px;
+      padding: 16px;
+      transition: border-color .15s;
+    }
+    .product-card:hover { border-color: #6366f1; }
+    .product-card h3 { font-size: 15px; margin-bottom: 6px; }
+    .product-card .price { font-size: 20px; font-weight: 700; color: #6366f1; margin-bottom: 4px; }
+    .product-card .desc { font-size: 12px; color: #64748b; }
+    .product-card .pid  { font-size: 11px; color: #475569; margin-top: 8px; }
+
+    /* log tab */
+    .log-wrap { flex: 1; overflow-y: auto; padding: 16px; }
+    .log-entry {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      border-radius: 8px;
+      font-size: 13px;
+      border: 1px solid transparent;
+      animation: fadeIn .2s ease;
+    }
+    @keyframes fadeIn { from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:translateY(0)} }
+
+    .log-entry.server  { background: #1e3a5f33; border-color: #3b82f644; }
+    .log-entry.cache   { background: #14532d33; border-color: #22c55e44; }
+    .log-entry.action  { background: #3b1d5233; border-color: #a855f744; }
+    .log-entry.error   { background: #7f1d1d33; border-color: #ef444444; }
+
+    .log-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .badge-server { background: #3b82f6; color: #fff; }
+    .badge-cache  { background: #22c55e; color: #000; }
+    .badge-action { background: #a855f7; color: #fff; }
+    .badge-error  { background: #ef4444; color: #fff; }
+
+    .log-text { flex: 1; line-height: 1.5; }
+    .log-time { font-size: 11px; color: #475569; white-space: nowrap; }
+
+    /* add product form in main */
+    .add-form {
+      padding: 16px 20px;
+      border-top: 1px solid #2d3148;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .add-form input { margin: 0; flex: 1; min-width: 120px; }
+    .add-form button { width: auto; flex-shrink: 0; padding: 8px 18px; }
+
+    .empty {
+      text-align: center;
+      color: #475569;
+      padding: 60px 20px;
+      font-size: 14px;
+    }
+
+    /* cache indicator */
+    .cache-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 20px;
+      background: #1a1d2e;
+      border-bottom: 1px solid #2d3148;
+      font-size: 12px;
+    }
+    .cache-stat {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 20px;
+      font-weight: 600;
+    }
+    .cache-stat.hit  { background: #14532d44; color: #86efac; }
+    .cache-stat.miss { background: #1e3a5f44; color: #93c5fd; }
+    .cache-spacer { flex: 1; }
+
+    .clear-log { background: transparent; border: 1px solid #2d3148; color: #64748b; width: auto; padding: 4px 12px; font-size: 12px; font-weight: 400; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>⚡ Практика 21 — Redis кэширование</h1>
+    <span>Демонстрация работы кэша: source "server" vs "cache"</span>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- LEFT: controls -->
+  <div class="panel">
+
+    <!-- auth status -->
+    <div class="section">
+      <h2>Статус</h2>
+      <div id="authStatus" class="status err">
+        <div class="dot red"></div>
+        <span>Не авторизован</span>
+      </div>
+    </div>
+
+    <!-- login -->
+    <div class="section">
+      <h2>Авторизация</h2>
+      <input id="regUsername" placeholder="Логин" value="admin">
+      <input id="regPassword" placeholder="Пароль" type="password" value="pass123">
+      <select id="regRole">
+        <option value="admin">admin</option>
+        <option value="seller">seller</option>
+        <option value="user">user</option>
+      </select>
+      <button class="btn-ghost btn-sm" onclick="register()">Зарегистрироваться</button>
+      <button class="btn-primary btn-sm" onclick="login()">Войти</button>
+    </div>
+
+    <!-- cache actions -->
+    <div class="section">
+      <h2>Кэш — Товары</h2>
+      <button class="btn-success" onclick="getProducts()">GET /api/products</button>
+      <small style="display:block;color:#64748b;font-size:11px;margin:6px 0 10px">
+        1й запрос → server &nbsp;|&nbsp; 2й запрос → cache
+      </small>
+      <button class="btn-warning" onclick="invalidateCache()">PUT товара → инвалидировать кэш</button>
+    </div>
+
+    <!-- cache for users -->
+    <div class="section">
+      <h2>Кэш — Пользователи</h2>
+      <button class="btn-success" onclick="getUsers()">GET /api/users</button>
+    </div>
+
+    <!-- quick register seller -->
+    <div class="section">
+      <h2>Быстрая настройка</h2>
+      <button class="btn-ghost" onclick="quickSetup()">🚀 Авто-настройка (создать всё)</button>
+      <small style="display:block;color:#64748b;font-size:11px;margin-top:6px">
+        Создаст admin + seller + 3 товара и войдёт как seller
+      </small>
+    </div>
+
+  </div>
+
+  <!-- RIGHT: main content -->
+  <div class="main">
+
+    <div class="tabs">
+      <div class="tab active" onclick="showTab('products')">🛒 Товары</div>
+      <div class="tab" onclick="showTab('log')">📋 Лог запросов</div>
+    </div>
+
+    <!-- products tab -->
+    <div class="tab-content active" id="tab-products">
+      <div class="cache-bar">
+        <span>Попаданий в кэш:</span>
+        <div class="cache-stat hit">✅ <span id="hitCount">0</span></div>
+        <span>Запросов к серверу:</span>
+        <div class="cache-stat miss">🔄 <span id="missCount">0</span></div>
+        <div class="cache-spacer"></div>
+        <button class="clear-log" onclick="clearProducts()">Очистить</button>
+      </div>
+      <div class="products-grid" id="productsGrid">
+        <div class="empty">Нажми «GET /api/products» чтобы загрузить товары</div>
+      </div>
+      <div class="add-form">
+        <input id="pName"  placeholder="Название товара">
+        <input id="pPrice" placeholder="Цена" type="number">
+        <input id="pDesc"  placeholder="Описание">
+        <button class="btn-primary" onclick="addProduct()">Добавить товар</button>
+      </div>
+    </div>
+
+    <!-- log tab -->
+    <div class="tab-content" id="tab-log">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid #2d3148">
+        <span style="font-size:13px;color:#64748b">История запросов</span>
+        <button class="clear-log" onclick="clearLog()">Очистить лог</button>
+      </div>
+      <div class="log-wrap" id="logWrap">
+        <div class="empty">Логи появятся здесь после первого запроса</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+  const API = '';
+  let token = null;
+  let hitCount = 0, missCount = 0;
+  let products = [];
+
+  // ---- Tab switcher ----
+  function showTab(name) {
+    document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['products','log'][i] === name));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    document.getElementById('tab-' + name).classList.add('active');
+  }
+
+  // ---- Logging ----
+  function addLog(type, text) {
+    const wrap = document.getElementById('logWrap');
+    const empty = wrap.querySelector('.empty');
+    if (empty) empty.remove();
+
+    const labels = { server:'SERVER', cache:'CACHE ⚡', action:'ACTION', error:'ERROR' };
+    const badges = { server:'badge-server', cache:'badge-cache', action:'badge-action', error:'badge-error' };
+    const now = new Date().toLocaleTimeString('ru');
+
+    const el = document.createElement('div');
+    el.className = `log-entry ${type}`;
+    el.innerHTML = `
+      <span class="log-badge ${badges[type]}">${labels[type]}</span>
+      <span class="log-text">${text}</span>
+      <span class="log-time">${now}</span>`;
+    wrap.prepend(el);
+  }
+
+  function clearLog() {
+    document.getElementById('logWrap').innerHTML = '<div class="empty">Логи появятся здесь после первого запроса</div>';
+  }
+
+  function clearProducts() {
+    document.getElementById('productsGrid').innerHTML = '<div class="empty">Нажми «GET /api/products» чтобы загрузить товары</div>';
+  }
+
+  // ---- Auth ----
+  async function register() {
+    const username = document.getElementById('regUsername').value;
+    const password = document.getElementById('regPassword').value;
+    const role     = document.getElementById('regRole').value;
+    const r = await fetch('/api/auth/register', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username, password, role })
+    });
+    const d = await r.json();
+    if (r.ok) addLog('action', `Зарегистрирован: <b>${username}</b> (${role})`);
+    else      addLog('error',  `Ошибка регистрации: ${d.error}`);
+  }
+
+  async function login() {
+    const username = document.getElementById('regUsername').value;
+    const password = document.getElementById('regPassword').value;
+    const r = await fetch('/api/auth/login', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username, password })
+    });
+    const d = await r.json();
+    if (r.ok) {
+      token = d.accessToken;
+      setAuthStatus(true, username);
+      addLog('action', `Успешный вход: <b>${username}</b>`);
+    } else {
+      addLog('error', `Ошибка входа: ${d.error}`);
+    }
+  }
+
+  function setAuthStatus(ok, username='') {
+    const el = document.getElementById('authStatus');
+    if (ok) {
+      el.className = 'status ok';
+      el.innerHTML = `<div class="dot green"></div><span>Авторизован как <b>${username}</b></span>`;
+    } else {
+      el.className = 'status err';
+      el.innerHTML = `<div class="dot red"></div><span>Не авторизован</span>`;
+    }
+  }
+
+  // ---- Products ----
+  async function getProducts() {
+    if (!token) return addLog('error', 'Сначала войди в систему');
+    const r = await fetch('/api/products', { headers: { Authorization: 'Bearer ' + token } });
+    const d = await r.json();
+    if (!r.ok) return addLog('error', d.error);
+
+    const isCache = d.source === 'cache';
+    if (isCache) {
+      hitCount++;
+      document.getElementById('hitCount').textContent = hitCount;
+      addLog('cache', `GET /api/products → <b>source: cache</b> ⚡ (${d.data.length} товаров, Redis ответил мгновенно)`);
+    } else {
+      missCount++;
+      document.getElementById('missCount').textContent = missCount;
+      addLog('server', `GET /api/products → <b>source: server</b> 🔄 (${d.data.length} товаров, данные сохранены в Redis на 10 мин)`);
+    }
+    renderProducts(d.data, isCache);
+  }
+
+  function renderProducts(data, fromCache) {
+    const grid = document.getElementById('productsGrid');
+    if (!data.length) { grid.innerHTML = '<div class="empty">Товаров нет. Добавь через форму ниже.</div>'; return; }
+
+    const sourceLabel = fromCache
+      ? `<span style="color:#22c55e;font-size:11px">⚡ из кэша Redis</span>`
+      : `<span style="color:#3b82f6;font-size:11px">🔄 с сервера</span>`;
+
+    grid.innerHTML = data.map(p => `
+      <div class="product-card">
+        <div style="display:flex;justify-content:space-between;align-items:start">
+          <h3>${p.name}</h3>
+          ${sourceLabel}
+        </div>
+        <div class="price">${p.price ? p.price.toLocaleString('ru') + ' ₽' : '—'}</div>
+        <div class="desc">${p.description || '—'}</div>
+        <div class="pid">ID: ${p.id}</div>
+      </div>`).join('');
+  }
+
+  async function addProduct() {
+    if (!token) return addLog('error', 'Сначала войди в систему');
+    const name        = document.getElementById('pName').value.trim();
+    const price       = Number(document.getElementById('pPrice').value);
+    const description = document.getElementById('pDesc').value.trim();
+    if (!name) return addLog('error', 'Введи название товара');
+
+    const r = await fetch('/api/products', {
+      method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+      body: JSON.stringify({ name, price, description })
+    });
+    const d = await r.json();
+    if (r.ok) {
+      addLog('action', `Товар добавлен: <b>${name}</b> — кэш инвалидирован`);
+      document.getElementById('pName').value = '';
+      document.getElementById('pPrice').value = '';
+      document.getElementById('pDesc').value = '';
+      getProducts();
+    } else {
+      addLog('error', `Ошибка: ${d.error}`);
+    }
+  }
+
+  async function invalidateCache() {
+    if (!token) return addLog('error', 'Сначала войди в систему');
+    // Get current products first
+    const r0 = await fetch('/api/products', { headers: { Authorization: 'Bearer ' + token } });
+    const d0  = await r0.json();
+    if (!d0.data?.length) return addLog('error', 'Сначала добавь хотя бы один товар');
+
+    const firstId = d0.data[0].id;
+    const newPrice = Math.floor(Math.random() * 90000) + 10000;
+
+    const r = await fetch(`/api/products/${firstId}`, {
+      method:'PUT', headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+      body: JSON.stringify({ price: newPrice })
+    });
+    const d = await r.json();
+    if (r.ok) {
+      addLog('action', `PUT /api/products/${firstId} — цена изменена на <b>${newPrice.toLocaleString('ru')} ₽</b> → кэш сброшен`);
+      addLog('server', 'Следующий GET /api/products вернёт <b>source: server</b> (кэш инвалидирован)');
+      getProducts();
+    } else {
+      addLog('error', `Ошибка: ${d.error}`);
+    }
+  }
+
+  async function getUsers() {
+    if (!token) return addLog('error', 'Сначала войди в систему');
+    const r = await fetch('/api/users', { headers: { Authorization: 'Bearer ' + token } });
+    const d = await r.json();
+    if (!r.ok) return addLog('error', d.error);
+    const isCache = d.source === 'cache';
+    if (isCache) addLog('cache', `GET /api/users → <b>source: cache</b> ⚡ (${d.data.length} польз.)`);
+    else         addLog('server', `GET /api/users → <b>source: server</b> 🔄 (${d.data.length} польз.)`);
+  }
+
+  // ---- Quick setup ----
+  async function quickSetup() {
+    addLog('action', '🚀 Авто-настройка запущена...');
+
+    // register admin
+    await fetch('/api/auth/register', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username:'admin', password:'pass123', role:'admin' }) });
+
+    // register seller
+    await fetch('/api/auth/register', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username:'seller1', password:'pass123', role:'seller' }) });
+
+    // login as seller
+    const lr = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username:'seller1', password:'pass123' }) });
+    const ld = await lr.json();
+    token = ld.accessToken;
+    setAuthStatus(true, 'seller1');
+
+    // add products
+    const items = [
+      { name:'Ноутбук', price:75000, description:'Игровой ноутбук' },
+      { name:'Смартфон', price:45000, description:'Флагманский смартфон' },
+      { name:'Наушники', price:12000, description:'Беспроводные ANC' },
+    ];
+    for (const item of items) {
+      await fetch('/api/products', { method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+        body: JSON.stringify(item) });
+    }
+
+    addLog('action', '✅ Готово! Создан admin + seller1 + 3 товара. Теперь нажми GET /api/products два раза подряд');
+    await getProducts();
+  }
+</script>
+</body>
+</html>

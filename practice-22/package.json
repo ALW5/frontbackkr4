@@ -1,0 +1,11 @@
+{
+  "name": "practice-22",
+  "version": "1.0.0",
+  "scripts": {
+    "start":   "node server.js",
+    "server1": "PORT=3001 SERVER_ID=server-1 node server.js",
+    "server2": "PORT=3002 SERVER_ID=server-2 node server.js",
+    "server3": "PORT=3003 SERVER_ID=server-3 node server.js"
+  },
+  "dependencies": { "express": "^4.18.2" }
+}
